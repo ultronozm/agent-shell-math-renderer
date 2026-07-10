@@ -1203,15 +1203,16 @@ frozen is always the agent\'s own markdown and what is typeset is always
 the bare equation."
   (with-current-buffer buffer
     (setq agent-shell-math-renderer--present t)
-    (add-face-text-property start end 'agent-shell-math-renderer)
-    (add-text-properties
-     start end
-     `(help-echo ,(agent-shell-math-renderer--help-echo-text latex)
-                 agent-shell-math-renderer-source ,latex
-                 agent-shell-math-renderer-inline ,inline
-                 agent-shell-markdown-frozen t
-                 rear-nonsticky (agent-shell-markdown-frozen)))
-    (put-text-property start end 'agent-shell-math-renderer--deferred t)
+    (with-silent-modifications
+      (add-face-text-property start end 'agent-shell-math-renderer)
+      (add-text-properties
+       start end
+       `(help-echo ,(agent-shell-math-renderer--help-echo-text latex)
+                   agent-shell-math-renderer-source ,latex
+                   agent-shell-math-renderer-inline ,inline
+                   agent-shell-markdown-frozen t
+                   rear-nonsticky (agent-shell-markdown-frozen)))
+      (put-text-property start end 'agent-shell-math-renderer--deferred t))
     (agent-shell-math-renderer--schedule-deferred buffer)))
 
 (defvar-local agent-shell-math-renderer--deferred-timer nil

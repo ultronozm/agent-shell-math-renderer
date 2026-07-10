@@ -481,6 +481,29 @@ E=mc^2
                        (substitute-command-keys
                         (get-text-property pos 'help-echo out))))))))
 
+(ert-deftest agent-shell-math-renderer-render-handles-read-only-text ()
+  ;; Agent output may carry a `read-only' text property.  Marking it as math
+  ;; and installing a cached image must work without dirtying the buffer.
+  (with-temp-buffer
+    (insert "\\(x\\)")
+    (put-text-property (point-min) (point-max) 'read-only t)
+    (set-buffer-modified-p nil)
+    (cl-letf (((symbol-function 'agent-shell-math-renderer--render)
+               (lambda (buffer start end _latex &optional _inline)
+                 (agent-shell-math-renderer--overlay-image
+                  buffer start end 'fake-image))))
+      (agent-shell-math-renderer--apply-region
+       (current-buffer) (point-min) (point-max) "x" t)
+       (agent-shell-math-renderer--render-deferred (current-buffer)))
+    (should (equal (get-text-property
+                    (point-min) 'agent-shell-math-renderer-source)
+                   "x"))
+    (should (eq (get-text-property
+                 (point-min) 'agent-shell-markdown-frozen)
+                t))
+    (should (eq (get-text-property (point-min) 'display) 'fake-image))
+    (should-not (buffer-modified-p))))
+
 (ert-deftest agent-shell-math-renderer-inline-math-protects-markup ()
   ;; Inline `\\(...\\)' is matched anywhere on a line (not just block
   ;; level) and faced `agent-shell-math-renderer', keeping its interior
