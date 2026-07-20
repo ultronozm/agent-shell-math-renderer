@@ -221,6 +221,49 @@ E=mc^2
 E=mc^2
 \\]" (agent-shell-math-renderer)))))))
 
+(ert-deftest agent-shell-math-renderer-display-math-in-blockquote ()
+  ;; Markdown quote prefixes may precede every line of a display equation.
+  ;; Claim the complete quoted lines so the later blockquote pass cannot
+  ;; split the equation image, but strip the prefixes from the LaTeX payload.
+  (agent-shell-math-renderer-tests--enabled
+    (let* ((rendered
+            (agent-shell-markdown-convert
+             "> Let \\(d\\) be minimal.\n> \\[\n> \\overline{\\operatorname{char}_\\tau}=\\bar f^{\\,e}.\n> \\]\n"))
+           (formula (string-match-p "\\\\overline" rendered)))
+      (should formula)
+      (should (equal (get-text-property
+                      formula 'agent-shell-math-renderer-source rendered)
+                     "\\overline{\\operatorname{char}_\\tau}=\\bar f^{\\,e}."))
+      (should (eq (get-text-property
+                   formula 'agent-shell-markdown-frozen rendered)
+                  t)))))
+
+(ert-deftest agent-shell-math-renderer-open-blockquote-watermark-keeps-prefix ()
+  ;; A streaming rescan must include the quote marker; narrowing directly to
+  ;; the delimiter would lose the opener's quote depth before `\\]' arrives.
+  (agent-shell-with-work-buffer
+    (insert "> \\[\n> E=mc^2")
+    (let ((agent-shell-math-renderer-enabled t))
+      (let ((watermark (map-elt
+                        (agent-shell-math-renderer--render-context nil t)
+                        :watermark)))
+        (should (markerp watermark))
+        (should (= (marker-position watermark) 1))))))
+
+(ert-deftest agent-shell-math-renderer-blockquote-blank-line-stops-block ()
+  ;; A quoted blank line keeps the usual paragraph bound: a stray quoted
+  ;; opener must not swallow a valid quoted equation in the next paragraph.
+  (agent-shell-math-renderer-tests--enabled
+    (let* ((rendered (agent-shell-markdown-convert
+                      "> \\[\n> stray\n> \n> \\[ E=mc^2 \\]\n"))
+           (stray (string-match-p "stray" rendered))
+           (equation (string-match-p "E=mc" rendered)))
+      (should-not (get-text-property
+                   stray 'agent-shell-math-renderer-source rendered))
+      (should (equal (get-text-property
+                      equation 'agent-shell-math-renderer-source rendered)
+                     "E=mc^2")))))
+
 (ert-deftest agent-shell-math-renderer-math-blank-line-rejected ()
   ;; A blank line can't appear inside LaTeX display math, so a block
   ;; whose body would span one is rejected (left as plain text rather

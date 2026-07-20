@@ -651,28 +651,57 @@ Lets `agent-shell-math-renderer-refresh' visit only relevant buffers.")
 (defvar-local agent-shell-math-renderer--prompt-subscriptions nil
   "Subscription tokens for submitted-prompt rendering in this buffer.")
 
-(defun agent-shell-math-renderer--delimiter-flush-p (start end)
-  "Return non-nil if the delimiter spanning START..END is flush on its line.
-Flush means it begins the line (only whitespace before it) or ends
-the line (only whitespace after it) — the shape display-math
-delimiters take in practice."
-  (or (save-excursion (goto-char start) (skip-chars-backward " \t") (bolp))
-      (save-excursion (goto-char end) (skip-chars-forward " \t") (eolp))))
+(defun agent-shell-math-renderer--blockquote-line-p (pos)
+  "Return non-nil if the line containing POS starts with a quote marker."
+  (save-excursion
+    (goto-char pos)
+    (beginning-of-line)
+    (skip-chars-forward " \t" (line-end-position))
+    (eq (char-after) ?>)))
+
+(defun agent-shell-math-renderer--delimiter-flush-p (start end quoted)
+  "Return non-nil if the delimiter at START..END is flush on its line.
+
+QUOTED says that the matching opener is inside a Markdown blockquote;
+the closer must have the same quoted/unquoted status.  Flush means the
+delimiter begins the line after optional indentation and quote markers,
+or ends the line after optional whitespace."
+  (and (eq (agent-shell-math-renderer--blockquote-line-p start) quoted)
+       (or (save-excursion
+             (goto-char start)
+             (skip-chars-backward " \t>")
+             (bolp))
+           (save-excursion
+             (goto-char end)
+             (skip-chars-forward " \t")
+             (eolp)))))
+
+(defun agent-shell-math-renderer--strip-blockquote-prefixes (latex)
+  "Strip Markdown quote markers from continuation lines in LATEX.
+
+The first line begins immediately after the opening math delimiter,
+so only prefixes following a newline are removed."
+  (replace-regexp-in-string
+   "\n[ \t]*\\(?:>[ \t]*\\)+" "\n" latex nil nil))
 
 (defun agent-shell-math-renderer--blocks (&optional avoid-ranges)
   "Return display-math blocks in the current buffer.
 
-Each element is a plist (:start S :end E :open O :close C): S..E
-spans the whole delimited block (delimiters included), and O / C
-are the opening / closing delimiter token lengths, so the LaTeX
-body is the buffer text in [S+O, E-C).
+Each element is a plist (:start S :end E :open O :close C ...):
+S..E spans the whole delimited block (delimiters included), and O /
+C are the opening / closing delimiter token lengths, so the raw body
+is the buffer text in [S+O, E-C).  `:quoted' records a surrounding
+Markdown blockquote, whose quote prefixes are stripped from the LaTeX
+payload before rendering.
 
 Only the delimiter styles listed in
 `agent-shell-math-renderer-delimiters' are recognized (`$$...$$'
 and/or `\\=\\[...\\]'), and only as BLOCK-LEVEL equations:
 
-  - the opener must start its line (after optional indentation), and
-  - the closer must be flush — start or end its line.
+  - the opener must start its line (after optional indentation and
+    Markdown blockquote markers), and
+  - the closer must be flush with the same quoted/unquoted status —
+    start or end its line.
 
 Genuinely inline display math is thus not matched; this keeps
 prose / currency (`$$') from false-positiving.
@@ -700,7 +729,7 @@ time and bodies never cross a blank line, returned blocks never
 overlap each other.
 
 For example, with `bracket' enabled and buffer \"\\=\\[E=mc^2\\]\",
-returns ((:start 1 :end 11 :open 2 :close 2))."
+the returned block has :start 1, :end 11, :open 2, and :close 2."
   (let* ((specs (seq-keep (lambda (style)
                             (map-elt agent-shell-math-renderer--delimiters style))
                           agent-shell-math-renderer-delimiters))
@@ -709,14 +738,16 @@ returns ((:start 1 :end 11 :open 2 :close 2))."
     (when specs
       (save-excursion
         (goto-char (point-min))
-        ;; Opener anchored at line start (after optional indentation);
-        ;; group 1 is the delimiter token itself.
-        (let ((open-re (concat "^[ \t]*\\(" (regexp-opt (mapcar #'car specs))
+        ;; Opener anchored at line start (after optional indentation and
+        ;; Markdown blockquote markers); group 1 is the delimiter token.
+        (let ((open-re (concat "^[ \t>]*\\(" (regexp-opt (mapcar #'car specs))
                                "\\)")))
           (while (re-search-forward open-re nil t)
             (let* ((open-token (match-string-no-properties 1))
                    (open-start (match-beginning 1))
                    (open-end (match-end 1))
+                   (quoted (agent-shell-math-renderer--blockquote-line-p
+                            open-start))
                    (avoid (agent-shell-markdown-in-avoid-range-p
                            open-start open-end avoid-ranges)))
               (if avoid
@@ -731,7 +762,7 @@ returns ((:start 1 :end 11 :open 2 :close 2))."
                        (hit (save-excursion
                               (goto-char open-end)
                               (let ((re (concat (regexp-quote close-token)
-                                                "\\|\n[ \t]*\n"))
+                                                "\\|\n[ \t]*\\(?:>[ \t]*\\)*\n"))
                                     (result nil))
                                 (while (and (not result)
                                             (re-search-forward re nil t))
@@ -749,7 +780,7 @@ returns ((:start 1 :end 11 :open 2 :close 2))."
                                       (setq result (cons tok me)))
                                      ;; Flush closer: a real block end.
                                      ((agent-shell-math-renderer--delimiter-flush-p
-                                       mb me)
+                                       mb me quoted)
                                       (setq result (cons tok me))))))
                                 result))))
                   (cond
@@ -757,7 +788,8 @@ returns ((:start 1 :end 11 :open 2 :close 2))."
                    ((and hit (string= (car hit) close-token))
                     (push (list :start open-start :end (cdr hit)
                                 :open (length open-token)
-                                :close (length close-token))
+                                :close (length close-token)
+                                :quoted quoted)
                           blocks)
                     (goto-char (cdr hit)))
                    ;; Blank line first: false-positive opener.  Resume
@@ -765,7 +797,8 @@ returns ((:start 1 :end 11 :open 2 :close 2))."
                    (hit (goto-char open-end))
                    ;; Neither yet: still-streaming open block.
                    (t (push (list :start open-start :end (point-max)
-                                  :open (length open-token) :close 0)
+                                  :open (length open-token) :close 0
+                                  :quoted quoted)
                             blocks)
                       (goto-char (point-max)))))))))))
     (nreverse blocks)))
@@ -1030,11 +1063,32 @@ place, faced `agent-shell-math-renderer' and frozen."
                 (start (plist-get block :start))
                 (end (plist-get block :end))
                 (latex (string-trim
-                        (buffer-substring-no-properties
-                         (+ start (plist-get block :open))
-                         (- end close))))
+                        (let ((body (buffer-substring-no-properties
+                                     (+ start (plist-get block :open))
+                                     (- end close))))
+                          (if (plist-get block :quoted)
+                              (agent-shell-math-renderer--strip-blockquote-prefixes
+                               body)
+                            body))))
                 ((not (string-empty-p latex))))
-      (agent-shell-math-renderer--apply-region (current-buffer) start end latex))))
+      (let* ((quoted (plist-get block :quoted))
+             (claim-start (if quoted
+                              (save-excursion
+                                (goto-char start)
+                                (line-beginning-position))
+                            start))
+             (claim-end (if quoted
+                            (save-excursion
+                              (goto-char end)
+                              (min (point-max) (1+ (line-end-position))))
+                          end)))
+        (agent-shell-math-renderer--apply-region
+         (current-buffer) claim-start end latex)
+        (when (< end claim-end)
+          (add-text-properties
+           end claim-end
+           '(agent-shell-markdown-frozen t
+             rear-nonsticky (agent-shell-markdown-frozen))))))))
 
 (defun agent-shell-math-renderer--fence-language-p (lang)
   "Return non-nil if fenced-block language LANG renders as display math.
@@ -2192,7 +2246,14 @@ at the earliest still-open display block or inline span."
           ;; opener and the next chunk would never re-scan the block (it
           ;; stays unrendered).  A marker tracks those edits, so the `min'
           ;; in `--update-watermark' reads its live position.
-          (push (copy-marker (plist-get open-block :start)) watermarks))))
+          (let ((start (plist-get open-block :start)))
+            ;; A quoted block's frontier is its line start, so the
+            ;; `> ' prefix is re-scanned with the opener.
+            (when (plist-get open-block :quoted)
+              (setq start (save-excursion
+                            (goto-char start)
+                            (line-beginning-position))))
+            (push (copy-marker start) watermarks)))))
     ;; Inline `\(...\)' and `$...$': avoid code fences, display-math
     ;; blocks, and inline `code' spans.  The inline-code ranges come from
     ;; CONTEXT, so a literal `\(x\)' meant as code is not rendered as math.
